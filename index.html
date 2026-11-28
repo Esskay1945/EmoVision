@@ -5,8 +5,6 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>AI Emotion Analyzer - Final Result</title>
-    <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.11.0"></script>
-    <script src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.12/dist/face-api.js"></script>
     <style>
         @import url('https://fonts.googleapis.com/css2?family=Fira+Code:wght@300;400;500;600&family=Inter:wght@300;400;600;700&display=swap');
 
@@ -380,12 +378,29 @@
             margin-right: 12px;
         }
 
+        .loading {
+            text-align: center;
+        }
+
         .loading .spinner {
             border: 3px solid rgba(0, 242, 254, 0.1);
             border-top: 3px solid var(--primary);
             width: 50px;
             height: 50px;
-            margin-bottom: 20px;
+            margin: 0 auto 20px;
+            border-radius: 50%;
+            animation: spin 1s linear infinite;
+        }
+
+        @keyframes spin {
+            to { transform: rotate(360deg); }
+        }
+
+        @media (max-width: 520px) {
+            .container { padding: 16px; }
+            .countdown { font-size: 2.5em; margin-bottom: 4px; }
+            .progress-bar-container { margin-top: 8px; }
+            .result-emotion { font-size: 2em; }
         }
 
         #framesAnalyzed {
@@ -404,9 +419,8 @@
     </div>
 
     <div class="container">
-        <div class="loading active" id="loading">
+        <div class="loading" id="loading">
             <div class="spinner"></div>
-            <p>Loading AI models... Please wait</p>
         </div>
 
         <div class="instructions" id="instructions" style="display: none;">
@@ -422,9 +436,9 @@
         </div>
 
         <div class="video-container" style="display: none;" id="videoContainer">
-            <video id="video" autoplay playsinline></video>
+            <video id="video" autoplay muted playsinline></video>
             <canvas id="canvas"></canvas>
-            <div class="face-detected-indicator" id="faceIndicator">SYSTEM_ERROR: NO_FACE_DETECTED</div>
+            <div class="face-detected-indicator" id="faceIndicator">Looking for a face…</div>
             <div class="progress-overlay" id="progressOverlay">
                 <div class="countdown" id="countdown">10</div>
                 <p style="font-size: 1.5em;">Analyzing your emotions...</p>
@@ -436,14 +450,14 @@
         </div>
 
         <div class="controls" id="controls" style="display: none;">
-            <button id="analyzeBtn">🔍 Analyze My Emotion (10s)</button>
+            <button id="analyzeBtn" disabled>🔍 Analyze My Emotion (10s)</button>
         </div>
 
         <div class="result-container" id="resultContainer">
             <div class="result-emoji" id="resultEmoji">😊</div>
             <div class="result-emotion" id="resultEmotion">Happy</div>
-            <div class="result-confidence" id="resultConfidence">Confidence: 95.5%</div>
-            <div class="result-description" id="resultDescription"></div>
+            <div class="result-confidence" id="resultConfidence"></div>
+            <div class="result-description">Scores describe the facial expression the model recognized.</div>
 
             <div class="emotion-breakdown">
                 <h3>Detailed Emotion Breakdown:</h3>
@@ -453,7 +467,8 @@
             <button class="retry-btn" id="retryBtn">🔄 Analyze Again</button>
         </div>
 
-        <div class="status" id="status">Initializing...</div>
+        <div class="status" id="status" role="status">Initializing...</div>
+        <button class="retry-btn" id="startupRetry" hidden>Try again</button>
     </div>
 
     <script>
@@ -474,24 +489,16 @@
         const faceIndicator = document.getElementById('faceIndicator');
         const framesAnalyzed = document.getElementById('framesAnalyzed');
 
-        let faceDetectionModel;
+        const startupRetry = document.getElementById('startupRetry');
+        const apiBase = 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.12';
+        const analysisDuration = 10000;
+        const sampleInterval = 200;
+        let detectorOptions;
         let stream;
-        let isAnalyzing = false;
-        let emotionData = [];
-        let detectionLoop;
-        let lastFaceDetected = false;
-
-        const emotions = ['Angry', 'Disgust', 'Fear', 'Happy', 'Sad', 'Surprise', 'Neutral'];
-
-        const emotionDescriptions = {
-            'angry': 'You appear to be feeling frustrated or upset. Take a deep breath and try to relax.',
-            'disgusted': 'You seem to be experiencing disgust or discomfort with something.',
-            'fearful': 'You appear anxious or worried. Remember to take things one step at a time.',
-            'happy': 'You look cheerful and content! Keep spreading those positive vibes!',
-            'sad': 'You seem to be feeling down. Remember, it\'s okay to feel sad sometimes.',
-            'surprised': 'You appear surprised or amazed by something unexpected!',
-            'neutral': 'You have a calm and neutral expression. You seem relaxed and composed.'
-        };
+        let session = 0;
+        let analysis = null;
+        let detectionTimer;
+        let progressTimer;
 
         const emotionEmojis = {
             'angry': '😠',
@@ -503,216 +510,209 @@
             'neutral': '😐'
         };
 
-        // Face-api options
-        const faceApiOptions = new faceapi.TinyFaceDetectorOptions({ inputSize: 160, scoreThreshold: 0.5 });
-
-        // Continuous face detection
-        async function continuousFaceDetection() {
-            if (!video.videoWidth) return;
-
-            ctx.clearRect(0, 0, canvas.width, canvas.height);
-
-            try {
-                const detection = await faceapi.detectSingleFace(video, faceApiOptions)
-                    .withFaceExpressions();
-
-                if (detection) {
-                    lastFaceDetected = true;
-                    faceIndicator.textContent = '✓ Face Detected';
-                    faceIndicator.classList.add('active');
-                    faceIndicator.classList.remove('no-face');
-                    analyzeBtn.disabled = false;
-
-                    // Draw face box
-                    const box = detection.detection.box;
-                    ctx.strokeStyle = '#00ff00';
-                    ctx.lineWidth = 3;
-                    ctx.strokeRect(box.x, box.y, box.width, box.height);
-                } else {
-                    lastFaceDetected = false;
-                    faceIndicator.textContent = '⚠️ No Face Detected';
-                    faceIndicator.classList.add('active');
-                    faceIndicator.classList.add('no-face');
-                    analyzeBtn.disabled = true;
-                }
-            } catch (error) {
-                console.error('Detection error:', error);
-            }
-
-            if (!isAnalyzing) {
-                detectionLoop = requestAnimationFrame(continuousFaceDetection);
-            }
-        }
-
-        // Initialize models
         async function loadModels() {
-            try {
-                status.textContent = 'Loading AI models... (approx. 5-10MB)';
-                const MODEL_URL = 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api/model/';
+            if (detectorOptions) return;
+            if (!window.faceapi) {
+                await new Promise((resolve, reject) => {
+                    const script = document.createElement('script');
+                    script.src = apiBase + '/dist/face-api.js';
+                    script.onload = resolve;
+                    script.onerror = () => {
+                        script.remove();
+                        reject(new Error('Could not download face-api.js'));
+                    };
+                    document.head.appendChild(script);
+                });
+                // The face-api npm package does not include TensorFlow's WASM binaries.
+                const wasmVersion = faceapi.tf.version_wasm;
+                faceapi.tf.setWasmPaths(`https://cdn.jsdelivr.net/npm/@tensorflow/tfjs-backend-wasm@${wasmVersion}/dist/`);
+            }
+            await faceapi.tf.ready();
+            await Promise.all([
+                faceapi.nets.tinyFaceDetector.loadFromUri(apiBase + '/model'),
+                faceapi.nets.faceExpressionNet.loadFromUri(apiBase + '/model')
+            ]);
+            detectorOptions = new faceapi.TinyFaceDetectorOptions({ inputSize: 160, scoreThreshold: 0.5 });
+        }
 
-                await Promise.all([
-                    faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL),
-                    faceapi.nets.faceLandmark68Net.loadFromUri(MODEL_URL),
-                    faceapi.nets.faceExpressionNet.loadFromUri(MODEL_URL)
-                ]);
+        function stopCamera() {
+            session++;
+            clearTimeout(detectionTimer);
+            clearInterval(progressTimer);
+            analysis = null;
+            if (stream) stream.getTracks().forEach(track => track.stop());
+            stream = null;
+            video.srcObject = null;
+            analyzeBtn.disabled = true;
+            faceIndicator.classList.remove('active');
+            progressOverlay.classList.remove('active');
+            videoContainer.style.display = 'none';
+            controls.style.display = 'none';
+        }
 
-                loading.classList.remove('active');
-                instructions.style.display = 'block';
-                await startCamera();
-            } catch (error) {
-                status.textContent = 'Error loading models: ' + error.message;
-                console.error(error);
+        function showError(message) {
+            stopCamera();
+            loading.hidden = true;
+            instructions.style.display = 'none';
+            startupRetry.hidden = false;
+            status.textContent = message;
+        }
+
+        function cameraError(error) {
+            switch (error.name) {
+                case 'NotAllowedError':
+                    return 'Camera permission was denied. Allow camera access in your browser, then try again.';
+                case 'NotFoundError':
+                    return 'No camera was found. Connect a camera, then try again.';
+                case 'NotReadableError':
+                    return 'The camera is unavailable. Close other apps using it, then try again.';
+                default:
+                    return 'Could not start the camera. Check your camera and try again.';
             }
         }
 
-        // Start camera
         async function startCamera() {
+            stopCamera();
+            const activeSession = session;
+            resultContainer.classList.remove('active');
+            startupRetry.hidden = true;
+            loading.hidden = false;
+            if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
+                showError('Camera access requires HTTPS or localhost and a browser with webcam support.');
+                return;
+            }
+
+            status.textContent = 'Loading AI models…';
             try {
-                stream = await navigator.mediaDevices.getUserMedia({
-                    video: {
-                        facingMode: 'user',
-                        width: { ideal: 640 },
-                        height: { ideal: 480 }
-                    }
+                await loadModels();
+            } catch (error) {
+                if (activeSession === session) showError('Could not load the AI models. Check your connection and try again.');
+                console.error(error);
+                return;
+            }
+            if (activeSession !== session) return;
+
+            try {
+                status.textContent = 'Waiting for camera access…';
+                const camera = await navigator.mediaDevices.getUserMedia({
+                    video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } }
+                });
+                if (activeSession !== session) {
+                    camera.getTracks().forEach(track => track.stop());
+                    return;
+                }
+                stream = camera;
+                stream.getVideoTracks()[0].addEventListener('ended', () => {
+                    if (activeSession === session) showError('The camera disconnected. Reconnect it and try again.');
                 });
                 video.srcObject = stream;
-
-                video.onloadedmetadata = () => {
-                    canvas.width = video.videoWidth;
-                    canvas.height = video.videoHeight;
-                    videoContainer.style.display = 'block';
-                    controls.style.display = 'flex';
-                    status.textContent = '✓ Camera ready! Position your face and wait for green indicator';
-
-                    // Start continuous detection
-                    setTimeout(() => {
-                        continuousFaceDetection();
-                    }, 1000);
-                };
+                videoContainer.style.display = 'block';
+                await video.play();
+                if (activeSession !== session) return;
+                loading.hidden = true;
+                instructions.style.display = 'block';
+                controls.style.display = 'flex';
+                status.textContent = 'Camera ready. Position your face and wait for the green indicator.';
+                detectFrame(activeSession);
             } catch (error) {
-                status.textContent = 'Camera access denied. Please allow camera access and refresh.';
+                if (activeSession === session) showError(cameraError(error));
                 console.error(error);
             }
         }
 
-        // Analyze for 10 seconds
-        async function startAnalysis() {
-            if (!lastFaceDetected) {
-                alert('Please position your face in the frame first!');
-                return;
-            }
-
-            isAnalyzing = true;
-            emotionData = [];
-            analyzeBtn.disabled = true;
-            resultContainer.classList.remove('active');
-            progressOverlay.classList.add('active');
-            status.textContent = '🔍 Analyzing... Please stay still and look at the camera';
-            faceIndicator.style.display = 'none';
-
-            let secondsLeft = 10;
-            const startTime = Date.now();
-            const analyzeInterval = 200; // Analyze every 200ms for better performance
-
-            const analysisLoop = setInterval(async () => {
-                const elapsed = Date.now() - startTime;
-                const progress = Math.min((elapsed / 10000) * 100, 100);
-                progressBar.style.width = progress + '%';
-
-                secondsLeft = Math.ceil((10000 - elapsed) / 1000);
-                countdown.textContent = secondsLeft;
-                framesAnalyzed.textContent = `Frames analyzed: ${emotionData.length}`;
-
+        // One inference at a time. Only the session and analysis that requested
+        // a prediction may consume it when the promise resolves.
+        async function detectFrame(activeSession) {
+            const frameTime = performance.now();
+            const run = analysis;
+            if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && video.videoWidth) {
+                if (canvas.width !== video.videoWidth || canvas.height !== video.videoHeight) {
+                    canvas.width = video.videoWidth;
+                    canvas.height = video.videoHeight;
+                }
                 try {
-                    const detection = await faceapi.detectSingleFace(video, faceApiOptions)
-                        .withFaceExpressions();
-
-                    if (detection) {
-                        // Store the expression scores
-                        const expressions = detection.expressions;
-                        const scores = {};
-                        for (const [expr, val] of Object.entries(expressions)) {
-                            scores[expr] = val * 100;
-                        }
-                        emotionData.push(scores);
-
-                        // Draw face box
+                    const task = faceapi.detectSingleFace(video, detectorOptions);
+                    const result = run ? await task.withFaceExpressions() : await task;
+                    if (activeSession !== session) return;
+                    if (run === analysis) {
                         ctx.clearRect(0, 0, canvas.width, canvas.height);
-                        const box = detection.detection.box;
-                        ctx.strokeStyle = '#00ff00';
-                        ctx.lineWidth = 3;
-                        ctx.strokeRect(box.x, box.y, box.width, box.height);
+                        const box = run ? result?.detection.box : result?.box;
+                        if (box) {
+                            ctx.strokeStyle = '#00ff00';
+                            ctx.lineWidth = 3;
+                            ctx.strokeRect(box.x, box.y, box.width, box.height);
+                        }
+                        if (!run) {
+                            faceIndicator.textContent = result ? '✓ Face Detected' : 'No Face Detected';
+                            faceIndicator.classList.add('active');
+                            faceIndicator.classList.toggle('no-face', !result);
+                            analyzeBtn.disabled = !result;
+                        } else if (result && performance.now() < run.deadline) {
+                            if (run.frames.length === 0) run.firstSample = frameTime;
+                            run.lastSample = frameTime;
+                            run.frames.push(result.expressions);
+                            framesAnalyzed.textContent = `Frames analyzed: ${run.frames.length}`;
+                        }
                     }
                 } catch (error) {
-                    console.error('Analysis error:', error);
+                    if (activeSession === session) showError('Face detection stopped. Try again to restart the camera.');
+                    console.error(error);
+                    return;
                 }
-
-                if (elapsed >= 10000) {
-                    clearInterval(analysisLoop);
-                    finishAnalysis();
-                }
-            }, analyzeInterval);
+            }
+            const delay = Math.max(0, sampleInterval - (performance.now() - frameTime));
+            detectionTimer = setTimeout(() => detectFrame(activeSession), delay);
         }
 
-        // Calculate final result
-        function finishAnalysis() {
-            progressOverlay.classList.remove('active');
-            faceIndicator.style.display = 'block';
+        function startAnalysis() {
+            if (!stream || analysis || analyzeBtn.disabled) return;
+            analysis = { frames: [], deadline: performance.now() + analysisDuration };
+            analyzeBtn.disabled = true;
+            faceIndicator.classList.remove('active');
+            progressOverlay.classList.add('active');
+            countdown.textContent = '10';
+            framesAnalyzed.textContent = 'Frames analyzed: 0';
+            progressBar.style.width = '0%';
+            status.textContent = 'Analyzing… Keep your face in view.';
+            progressTimer = setInterval(() => {
+                const remaining = Math.max(0, analysis.deadline - performance.now());
+                countdown.textContent = Math.ceil(remaining / 1000);
+                progressBar.style.width = (1 - remaining / analysisDuration) * 100 + '%';
+                if (remaining === 0) finishAnalysis();
+            }, 100);
+        }
 
-            if (emotionData.length < 10) {
-                status.textContent = '❌ Not enough data. Please try again and keep your face visible.';
-                analyzeBtn.disabled = false;
-                isAnalyzing = false;
-                continuousFaceDetection();
+        function finishAnalysis() {
+            clearInterval(progressTimer);
+            const { frames, firstSample, lastSample } = analysis;
+            analysis = null;
+            progressOverlay.classList.remove('active');
+            // Slower devices can still collect representative samples across the window.
+            const coversHalfWindow = frames.length >= 3 && lastSample - firstSample >= analysisDuration / 2;
+            if (frames.length < 10 && !coversHalfWindow) {
+                status.textContent = 'Too few face samples. Keep your face in view and try again when the indicator turns green.';
                 return;
             }
 
-            // Average all emotion scores
-            const avgEmotions = {
-                'neutral': 0,
-                'happy': 0,
-                'sad': 0,
-                'angry': 0,
-                'fearful': 0,
-                'disgusted': 0,
-                'surprised': 0
-            };
-
-            emotionData.forEach(frame => {
-                for (let emotion in frame) {
-                    avgEmotions[emotion] += frame[emotion];
-                }
-            });
-
-            for (let emotion in avgEmotions) {
-                avgEmotions[emotion] /= emotionData.length;
+            stopCamera();
+            const averages = {};
+            for (const label of Object.keys(emotionEmojis)) {
+                const total = frames.reduce((sum, frame) => sum + frame[label], 0);
+                averages[label] = 100 * total / frames.length;
             }
-
-            // Find dominant emotion
-            let dominantEmotion = 'neutral';
-            let maxScore = 0;
-            for (let emotion in avgEmotions) {
-                if (avgEmotions[emotion] > maxScore) {
-                    maxScore = avgEmotions[emotion];
-                    dominantEmotion = emotion;
-                }
-            }
-
-            displayResult(dominantEmotion, maxScore, avgEmotions);
+            displayResult(averages, frames.length);
         }
 
-        // Display final result
-        function displayResult(emotion, confidence, allEmotions) {
-            document.getElementById('resultEmoji').textContent = emotionEmojis[emotion];
-            document.getElementById('resultEmotion').textContent = emotion;
-            document.getElementById('resultConfidence').textContent =
-                `Confidence: ${confidence.toFixed(1)}% (Based on ${emotionData.length} frames)`;
-            document.getElementById('resultDescription').textContent =
-                emotionDescriptions[emotion];
-
+        function displayResult(allEmotions, frameCount) {
             // Sort and display all emotions
             const sorted = Object.entries(allEmotions)
                 .sort((a, b) => b[1] - a[1]);
+
+            const [emotion, confidence] = sorted[0];
+            document.getElementById('resultEmoji').textContent = emotionEmojis[emotion];
+            document.getElementById('resultEmotion').textContent = emotion;
+            document.getElementById('resultConfidence').textContent =
+                `Average model score: ${confidence.toFixed(1)}% across ${frameCount} face samples`;
 
             const breakdownHTML = sorted.map(([em, score]) => `
                 <div class="emotion-item">
@@ -723,22 +723,17 @@
 
             document.getElementById('emotionBreakdown').innerHTML = breakdownHTML;
 
-            videoContainer.style.display = 'none';
-            controls.style.display = 'none';
+            instructions.style.display = 'none';
             resultContainer.classList.add('active');
-            status.textContent = '✅ Analysis Complete!';
-            isAnalyzing = false;
+            status.textContent = 'Analysis complete. Camera off.';
         }
 
-        // Event listeners
         analyzeBtn.addEventListener('click', startAnalysis);
-
-        retryBtn.addEventListener('click', () => {
-            resultContainer.classList.remove('active');
-            videoContainer.style.display = 'block';
-            controls.style.display = 'flex';
-            status.textContent = '✓ Ready! Position your face and wait for green indicator';
-            continuousFaceDetection();
+        retryBtn.addEventListener('click', startCamera);
+        startupRetry.addEventListener('click', startCamera);
+        window.addEventListener('pagehide', stopCamera);
+        window.addEventListener('pageshow', event => {
+            if (event.persisted && !resultContainer.classList.contains('active')) startCamera();
         });
 
         // Matrix Background Effect
@@ -775,8 +770,7 @@
         initBg();
         setInterval(drawBg, 50);
 
-        // Load models on page load
-        loadModels();
+        startCamera();
     </script>
 </body>
 
